@@ -68,5 +68,23 @@ bot.command('help', async (ctx) => {
     bot.api.sendMessage(chatId, `Команды бота.\n\n${commands.map(item => `${item.name}: ${item.value}`).join('\n')}`)
 });
 
+bot.command('get_chat_id', async (ctx) => {
+    const chatId = ctx.chat.id;
+
+    bot.api.sendMessage(chatId, `ID чата - ${chatId}`)
+})
+
+bot.command('get_register_chat_ids', async (ctx) => {
+    const chatId = ctx.chat.id;
+    let message = 'Список id чатов в которых работает бот:\n\n'
+
+    for (const key of chatsReminders.keys()) {
+        message += `${key}\n`
+    }
+
+    bot.api.sendMessage(chatId, message)
+})
+
+
 bot.start()
 houses.startReadingSheet()
