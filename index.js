@@ -34,25 +34,31 @@ bot.command('stop', async (ctx) => {
     }
 });
 
-// bot.command('houses_list', async (ctx) => {
-//     const chatId = ctx.chat.id;
-//
-//     const housesList = houses.getHouses()
-//
-//     let message = 'Список слетов:\n\n'
-//
-//     housesList.forEach((house, index) => {
-//         const { date: isoDate, location, format } = house
-//
-//         const date = dayjs(isoDate)
-//         message += `${index + 1}) `
-//         message += `Дата: ${date.format('DD-MM HH:mm')}, `
-//         message += `Локация: ${location}, `
-//         message += `Формат: ${format}x${format}\n`
-//     })
-//
-//     bot.api.sendMessage(chatId, message)
-// })
+bot.command('houses_list', async (ctx) => {
+    const chatId = ctx.chat.id;
+
+    if (!chatsReminders.has(chatId)) {
+        chatsReminders.set(chatId, new HousesReminders({ chatId, bot }));
+    }
+
+    const reminders = chatsReminders.get(chatId)
+
+    const housesList = await reminders.getHouses()
+
+    let message = 'Список слетов:\n\n'
+
+    housesList.forEach((house, index) => {
+        const { date: isoDate, location, format } = house
+
+        const date = dayjs(isoDate)
+        message += `${index + 1}) `
+        message += `Дата: ${date.format('DD-MM HH:mm')}, `
+        message += `Локация: ${location}, `
+        message += `Формат: ${format}x${format}\n`
+    })
+
+    bot.api.sendMessage(chatId, message)
+})
 
 bot.command('help', async (ctx) => {
     const chatId = ctx.chat.id;

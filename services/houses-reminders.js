@@ -72,10 +72,6 @@ export class HousesReminders {
         const twentyCheckboxIndex = headers.indexOf(SHEET_HEAD_TWENTY_KEY);
         const fiveCheckboxIndex = headers.indexOf(SHEET_HEAD_FIVE_KEY);
 
-        // Получаем буквы столбцов для чекбоксов
-        const twentyCheckboxColumn = this._getColumnLetter(twentyCheckboxIndex + 1);
-        const fiveCheckboxColumn = this._getColumnLetter(fiveCheckboxIndex + 1);
-
         const nowDate = dayjs();
 
         rows.forEach((row) => {
@@ -112,13 +108,44 @@ export class HousesReminders {
             // Уведомление за 20 минут
             if (isTwentyMinutesRemaining && !isTwentyMinutesRemainHasBeenSent) {
                 this._sendMessage(`🏠Через 20 минут слет на дом!\n\n${message}`, this._convertDriveLink(screenshot));
-                this._updateCheckbox(rowIndex, twentyCheckboxColumn, true);
+
+                if(~twentyCheckboxIndex) {
+                    const twentyCheckboxColumn = this._getColumnLetter(twentyCheckboxIndex + 1);
+                    this._updateCheckbox(rowIndex, twentyCheckboxColumn, true);
+                }
             }
 
             // Уведомление за 5 минут
             if (isFiveMinutesRemaining && !isFiveMinutesRemainHasBeenSent) {
                 this._sendMessage( `🔥Через 5 минут слет на дом!\n\n${message}`, this._convertDriveLink(screenshot));
-                this._updateCheckbox(rowIndex, fiveCheckboxColumn, true);
+
+                if(~fiveCheckboxIndex) {
+                    const fiveCheckboxColumn = this._getColumnLetter(fiveCheckboxIndex + 1);
+                    this._updateCheckbox(rowIndex, fiveCheckboxColumn, true);
+                }
+            }
+        })
+    }
+
+    async getHouses() {
+        const { headers, rows } = await sheetsApi.getSheetData();
+
+        return rows.map((row) => {
+            const { data: rowData, rowIndex } = row
+
+            const date = rowData[headers.indexOf(SHEET_HEAD_DATE_KEY)]
+            const time = rowData[headers.indexOf(SHEET_HEAD_TIME_KEY)]
+            const location = rowData[headers.indexOf(SHEET_HEAD_LOCATION_KEY)]
+            const format = rowData[headers.indexOf(SHEET_HEAD_HOUSE_FORMAT_KEY)]
+
+            const [day, mouth, year] = date.split('.');
+
+            const dayjsDate = dayjs(`${year}-${mouth}-${day} ${time}`);
+
+            return {
+                date: dayjsDate.format(),
+                location,
+                format
             }
         })
     }
