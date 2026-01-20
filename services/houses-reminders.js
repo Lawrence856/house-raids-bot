@@ -6,15 +6,20 @@ import {
     SHEET_HEAD_HOUSE_FORMAT_KEY,
     SHEET_HEAD_LOCATION_KEY,
     SHEET_HEAD_NOTE_KEY,
-    SHEET_HEAD_TIME_KEY, CHECK_REMINDERS_INTERVAL
+    SHEET_HEAD_TIME_KEY,
+    CHECK_REMINDERS_INTERVAL,
+    SHEET_HEAD_SCREEN_LINK_KEY,
+    SHEET_HEAD_TWENTY_KEY,
+    SHEET_HEAD_FIVE_KEY, RAIDS_SHEET_NAME
 } from "../constants/index.js";
+import {sheetsApi} from "../api/google/sheetsApi/index.js";
 
 export class HousesReminders {
-    constructor({ houses, bot, chatId }) {
-        this._housesService = houses;
+    constructor({ bot, chatId }) {
         this._bot = bot;
         this._chatId = chatId;
         this._checkRemindersIntervalId = null
+        this._sheetsNames = sheetsApi.getSheetNames()
     }
 
     _sendMessage(message, imageUrl) {
@@ -27,50 +32,93 @@ export class HousesReminders {
         }
     }
 
-    _checkReminders() {
-        const houses = this._housesService.getHouses()
+    _convertDriveLink(url) {
+        if (!url && typeof url !== 'string') return ''
+
+        const regex = /\/d\/([^/]+)\//;
+        const match = url.match(regex);
+
+        if (match && match[1]) {
+            return `https://drive.google.com/uc?export=view&id=${match[1]}`;
+        }
+
+        return url;
+    }
+
+    _getColumnLetter(columnNumber) {
+        let temp, letter = '';
+        let num = columnNumber;
+
+        while (num > 0) {
+            temp = (num - 1) % 26;
+            letter = String.fromCharCode(temp + 65) + letter;
+            num = (num - temp - 1) / 26;
+        }
+        return letter;
+    }
+
+    async _updateCheckbox(rowIndex, columnLetter, value) {
+        try {
+            const range = `${RAIDS_SHEET_NAME}!${columnLetter}${rowIndex}`;
+            await sheetsApi.updateCell(range, value ? 'TRUE' : 'FALSE');
+        } catch (error) {
+            console.error('Ошибка при обновлении чекбокса:', error);
+        }
+    }
+
+    async _checkReminders() {
+        const { headers, rows } = await sheetsApi.getSheetData();
+
+        const twentyCheckboxIndex = headers.indexOf(SHEET_HEAD_TWENTY_KEY);
+        const fiveCheckboxIndex = headers.indexOf(SHEET_HEAD_FIVE_KEY);
+
+        // Получаем буквы столбцов для чекбоксов
+        const twentyCheckboxColumn = this._getColumnLetter(twentyCheckboxIndex + 1);
+        const fiveCheckboxColumn = this._getColumnLetter(fiveCheckboxIndex + 1);
+
         const nowDate = dayjs();
 
-        houses.forEach((house) => {
-            const { id, date: isoDate, location, format, screenshot, note, reminders } = house
+        rows.forEach((row) => {
+            const { data: rowData, rowIndex } = row
 
-            const date = dayjs(isoDate)
-            const time = date.format('HH:mm')
+            const date = rowData[headers.indexOf(SHEET_HEAD_DATE_KEY)]
+            const time = rowData[headers.indexOf(SHEET_HEAD_TIME_KEY)]
+            const location = rowData[headers.indexOf(SHEET_HEAD_LOCATION_KEY)]
+            const format = rowData[headers.indexOf(SHEET_HEAD_HOUSE_FORMAT_KEY)]
+            const screenshot = rowData[headers.indexOf(SHEET_HEAD_SCREEN_LINK_KEY)]
+            const note = rowData[headers.indexOf(SHEET_HEAD_NOTE_KEY)]
+            const twentyCheckbox = rowData[headers.indexOf(SHEET_HEAD_TWENTY_KEY)]
+            const fiveCheckbox = rowData[headers.indexOf(SHEET_HEAD_FIVE_KEY)]
 
-            const dateMessage = `- ${SHEET_HEAD_DATE_KEY}: ${date.format('DD MMMM')}`
+            const [day, mouth, year] = date.split('.');
+
+            const dayjsDate = dayjs(`${year}-${mouth}-${day} ${time}`);
+
+            const dateMessage = `- ${SHEET_HEAD_DATE_KEY}: ${dayjsDate.format('DD MMMM')}`
             const timeMessage = `- ${SHEET_HEAD_TIME_KEY}: ${time}`
             const locationMessage = `- ${SHEET_HEAD_LOCATION_KEY}: ${location}`
             const houseFormatMessage = `- ${SHEET_HEAD_HOUSE_FORMAT_KEY}: ${format}x${format}`
             const noteMessage = `- ${SHEET_HEAD_NOTE_KEY}: ${note}`
 
-            const isEventHasAlreadyDone = nowDate.isAfter(date)
-            const isTwentyMinutesRemaining = nowDate.add(TWENTY_MINUTES_REMAINING, 'minute').isSame(date, 'minute')
-            const isFiveMinutesRemaining = nowDate.add(FIVE_MINUTES_REMAINING, 'minute').isSame(date, 'minute')
+            const isTwentyMinutesRemaining = nowDate.add(TWENTY_MINUTES_REMAINING, 'minute').isSame(dayjsDate, 'minute')
+            const isFiveMinutesRemaining = nowDate.add(FIVE_MINUTES_REMAINING, 'minute').isSame(dayjsDate, 'minute')
 
-            const isTwentyMinutesRemainHasBeenSent = reminders[TWENTY_MINUTES_REMAINING]
-            const isFiveMinutesRemainHasBeenSent = reminders[FIVE_MINUTES_REMAINING]
+            const isTwentyMinutesRemainHasBeenSent = twentyCheckbox === 'TRUE'
+            const isFiveMinutesRemainHasBeenSent = fiveCheckbox === 'TRUE'
 
             const withNoteMessage = note ? [noteMessage] : []
             const message = [dateMessage, locationMessage, timeMessage, houseFormatMessage, ...withNoteMessage].join('\n')
 
             // Уведомление за 20 минут
             if (isTwentyMinutesRemaining && !isTwentyMinutesRemainHasBeenSent) {
-                this._sendMessage(`🏠Через 20 минут слет на дом!\n\n${message}`, screenshot);
-
-                house.reminders[TWENTY_MINUTES_REMAINING] = true;
-                this._housesService.updateHouses(house)
+                this._sendMessage(`🏠Через 20 минут слет на дом!\n\n${message}`, this._convertDriveLink(screenshot));
+                this._updateCheckbox(rowIndex, twentyCheckboxColumn, true);
             }
 
             // Уведомление за 5 минут
             if (isFiveMinutesRemaining && !isFiveMinutesRemainHasBeenSent) {
-                this._sendMessage( `🔥Через 5 минут слет на дом!\n\n${message}`, screenshot);
-
-                house.reminders[FIVE_MINUTES_REMAINING] = true;
-                this._housesService.updateHouses(house)
-            }
-
-            if(isEventHasAlreadyDone) {
-                this._housesService.deleteHouse(house.id)
+                this._sendMessage( `🔥Через 5 минут слет на дом!\n\n${message}`, this._convertDriveLink(screenshot));
+                this._updateCheckbox(rowIndex, fiveCheckboxColumn, true);
             }
         })
     }
