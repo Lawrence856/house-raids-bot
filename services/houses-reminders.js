@@ -13,6 +13,7 @@ import {
     SHEET_HEAD_FIVE_KEY, RAIDS_SHEET_NAME
 } from "../constants/index.js";
 import {sheetsApi} from "../api/google/sheetsApi/index.js";
+import { InputFile } from "grammy";
 
 export class HousesReminders {
     constructor({ bot, chatId }) {
@@ -22,11 +23,39 @@ export class HousesReminders {
         this._sheetsNames = sheetsApi.getSheetNames()
     }
 
-    _sendMessage(message, imageUrl) {
+    async _sendMessage(message, imageUrl) {
         if(imageUrl) {
-            this._bot.api.sendPhoto(this._chatId, imageUrl, {
-                caption:  message
-            });
+            try {
+                // Скачиваем изображение
+                const response = await fetch(this._convertDriveLink(imageUrl));
+
+                // Проверяем, что ответ успешный
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                // Получаем буфер
+                const buffer = await response.arrayBuffer();
+
+                // Определяем тип файла (по заголовкам или расширению)
+                const contentType = response.headers.get('content-type');
+                let extension = 'jpg';
+
+                if (contentType?.includes('png')) extension = 'png';
+                if (contentType?.includes('gif')) extension = 'gif';
+                if (contentType?.includes('webp')) extension = 'webp';
+
+                const image = new InputFile(new Uint8Array(buffer), `screenshot.${extension}`);
+
+                await this._bot.api.sendPhoto(this._chatId, image, {
+                    caption:  message
+                });
+            } catch (error) {
+                message += `\n- Ошибка: Не удалось загрузить фото слета`
+                this._bot.api.sendMessage(this._chatId, message)
+            }
+
+
         } else {
             this._bot.api.sendMessage(this._chatId, message)
         }
@@ -107,7 +136,7 @@ export class HousesReminders {
 
             // Уведомление за 20 минут
             if (isTwentyMinutesRemaining && !isTwentyMinutesRemainHasBeenSent) {
-                this._sendMessage(`🏠Через 20 минут слет на дом!\n\n${message}`, this._convertDriveLink(screenshot));
+                this._sendMessage(`🏠Через 20 минут слет на дом!\n\n${message}`,screenshot);
 
                 if(~twentyCheckboxIndex) {
                     const twentyCheckboxColumn = this._getColumnLetter(twentyCheckboxIndex + 1);
@@ -117,7 +146,7 @@ export class HousesReminders {
 
             // Уведомление за 5 минут
             if (isFiveMinutesRemaining && !isFiveMinutesRemainHasBeenSent) {
-                this._sendMessage( `🔥Через 5 минут слет на дом!\n\n${message}`, this._convertDriveLink(screenshot));
+                this._sendMessage( `🔥Через 5 минут слет на дом!\n\n${message}`, screenshot);
 
                 if(~fiveCheckboxIndex) {
                     const fiveCheckboxColumn = this._getColumnLetter(fiveCheckboxIndex + 1);
