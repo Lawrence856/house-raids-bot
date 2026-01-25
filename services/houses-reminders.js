@@ -25,9 +25,11 @@ export class HousesReminders {
 
     async _sendMessage(message, imageUrl) {
         if(imageUrl) {
+            const driveUrl = this._convertDriveLink(imageUrl)
+
             try {
                 // Скачиваем изображение
-                const response = await fetch(this._convertDriveLink(imageUrl));
+                const response = await fetch(driveUrl);
 
                 // Проверяем, что ответ успешный
                 if (!response.ok) {
@@ -51,7 +53,9 @@ export class HousesReminders {
                     caption:  message
                 });
             } catch (error) {
-                message += `\n- Ошибка: Не удалось загрузить фото слета`
+                message += `\n- Ошибка: Не удалось загрузить скриншот слета`
+                message += `\n- Ссылка на скриншот: ${driveUrl}`
+
                 this._bot.api.sendMessage(this._chatId, message)
             }
 
