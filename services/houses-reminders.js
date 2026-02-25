@@ -119,6 +119,8 @@ export class HousesReminders {
             const twentyCheckbox = rowData[headers.indexOf(SHEET_HEAD_TWENTY_KEY)]
             const fiveCheckbox = rowData[headers.indexOf(SHEET_HEAD_FIVE_KEY)]
 
+            if (!date && time) return
+
             const [day, mouth, year] = date.split('.');
 
             const dayjsDate = dayjs(`${year}-${mouth}-${day} ${time}`);
@@ -163,7 +165,7 @@ export class HousesReminders {
     async getHouses() {
         const { headers, rows } = await sheetsApi.getSheetData();
 
-        return rows.map((row) => {
+        return rows.reduce((acc, row) => {
             const { data: rowData, rowIndex } = row
 
             const date = rowData[headers.indexOf(SHEET_HEAD_DATE_KEY)]
@@ -171,16 +173,20 @@ export class HousesReminders {
             const location = rowData[headers.indexOf(SHEET_HEAD_LOCATION_KEY)]
             const format = rowData[headers.indexOf(SHEET_HEAD_HOUSE_FORMAT_KEY)]
 
-            const [day, mouth, year] = date.split('.');
+            if (date && time) {
+                const [day, mouth, year] = date.split('.');
 
-            const dayjsDate = dayjs(`${year}-${mouth}-${day} ${time}`);
+                const dayjsDate = dayjs(`${year}-${mouth}-${day} ${time}`);
 
-            return {
-                date: dayjsDate.format(),
-                location,
-                format
+                acc.push({
+                    date: dayjsDate.format(),
+                    location,
+                    format
+                })
             }
-        })
+
+            return acc
+        }, [])
     }
 
     startCheckReminders() {
