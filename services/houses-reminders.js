@@ -24,48 +24,85 @@ export class HousesReminders {
     }
 
     async _sendMessage(message, imageUrl) {
-        if(imageUrl) {
-            const driveUrl = this._convertDriveLink(imageUrl)
+        if (!imageUrl) {
+            return  this._bot.api.sendMessage(this._chatId, message)
+        }
 
-            try {
-                // Скачиваем изображение
-                const response = await fetch(driveUrl);
+        let driveUrl = imageUrl;
 
-                // Проверяем, что ответ успешный
-                if (!response.ok) {
-                    throw new Error(`HTTP error! status: ${response.status}`);
-                }
-
-                // Получаем буфер
-                const buffer = await response.arrayBuffer();
-
-                // Определяем тип файла (по заголовкам или расширению)
-                const contentType = response.headers.get('content-type');
-                let extension = 'jpg';
-
-                if (contentType?.includes('png')) extension = 'png';
-                if (contentType?.includes('gif')) extension = 'gif';
-                if (contentType?.includes('webp')) extension = 'webp';
-
-                const image = new InputFile(new Uint8Array(buffer), `screenshot.${extension}`);
-
-                await this._bot.api.sendPhoto(this._chatId, image, {
-                    caption:  message
-                });
-            } catch (error) {
-                message += `\n- Ошибка: Не удалось загрузить скриншот слета`
-                message += `\n- Ссылка на скриншот: ${driveUrl}`
-
-                this._bot.api.sendMessage(this._chatId, message)
+        try {
+            // Определяем тип ссылки
+            if (this._isYandexDriveUrl(imageUrl)) {
+                driveUrl = await this._getYandexDownloadUrl(imageUrl);
+            } else {
+                driveUrl = this._convertToGoogleDriveLink(imageUrl);
             }
 
+            // Скачиваем изображение
+            const response = await fetch(driveUrl);
 
-        } else {
+            // Проверяем, что ответ успешный
+            if (!response.ok) {
+                throw new Error(`HTTP error! status: ${response.status}`);
+            }
+
+            // Получаем буфер
+            const buffer = await response.arrayBuffer();
+
+            // Определяем тип файла (по заголовкам или расширению)
+            const contentType = response.headers.get('content-type');
+            let extension = 'jpg';
+
+            if (contentType?.includes('png')) extension = 'png';
+            if (contentType?.includes('gif')) extension = 'gif';
+            if (contentType?.includes('webp')) extension = 'webp';
+
+            const image = new InputFile(new Uint8Array(buffer), `screenshot.${extension}`);
+
+            await this._bot.api.sendPhoto(this._chatId, image, {
+                caption:  message
+            });
+        } catch (error) {
+            message += `\n- Ошибка: Не удалось загрузить скриншот слета`
+            message += `\n- Ссылка на скриншот: ${driveUrl}`
+
             this._bot.api.sendMessage(this._chatId, message)
         }
     }
 
-    _convertDriveLink(url) {
+    _isYandexDriveUrl(url) {
+        return url.includes('disk.yandex.ru') || url.includes('yadi.sk');
+    }
+
+    async _getYandexDownloadUrl(publicUrl) {
+        const encodedUrl = encodeURIComponent(publicUrl);
+
+        const apiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=${encodedUrl}`;
+
+        const response = await fetch(apiUrl);
+
+        if (!response.ok) {
+            throw new Error(`Yandex API error: ${response.status}`);
+        }
+
+        const data = await response.json();
+
+        if (!data.href) {
+            throw new Error('Yandex API did not return download link');
+        }
+
+        return data.href; // временная ссылка
+    }
+
+    _convertToYandexDriveUrl(url) {
+        if (!url || typeof url !== 'string') return '';
+
+        const encodedUrl = encodeURIComponent(url);
+
+        return `https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=${encodedUrl}`;
+    }
+
+    _convertToGoogleDriveLink(url) {
         if (!url && typeof url !== 'string') return ''
 
         const regex = /\/d\/([^/]+)\//;
