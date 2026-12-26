@@ -6,6 +6,7 @@ import { HousesReminders } from './services/houses-reminders.js';
 import { TelegramSender } from './services/telegram.js';
 import { ReminderState } from './services/state.js';
 import { registerCommands } from './services/commands.js';
+import { syncMenu } from './services/menu.js';
 import { CHECK_REMINDERS_INTERVAL } from './constants/index.js';
 
 const timeZone = process.env.BOT_TIMEZONE || 'Europe/Moscow';
@@ -24,6 +25,9 @@ function tick() {
 
 bot.start({
     onStart() {
+        syncMenu(bot.api, state, process.env.ADMIN_IDS)
+            .then(() => console.log('Синхронизация меню завершена.'))
+            .catch(error => console.error('Ошибка меню', error.message));
         console.log('Бот подключён к Telegram. Запускаю опрос обновлений.');
         tick();
         setInterval(tick, CHECK_REMINDERS_INTERVAL).unref();

@@ -11,6 +11,12 @@ function parseSheetLink(text) {
 export function registerCommands(bot, reminders, state, adminIds = '', email) {
     const admins = new Set(adminIds.split(',').map(id => id.trim()).filter(Boolean));
     const pending = new Map();
+    const isAdmin = ctx => ctx.chat.type === 'private' && admins.has(String(ctx.from?.id));
+
+    bot.use((ctx, next) => {
+        if (!state.banned.has(ctx.chat?.id)) return next();
+        if (ctx.callbackQuery) return ctx.answerCallbackQuery({ text: 'Чат заблокирован.' });
+    });
     const forceReply = { reply_markup: { force_reply: true } };
 
     function prompt(ctx, action) {
@@ -95,15 +101,66 @@ export function registerCommands(bot, reminders, state, adminIds = '', email) {
         'Выключить бота: /stop',
         'Получить краткую информацию по слетам: /houses_list',
         'ID текущего чата: /get_chat_id',
+        ...(isAdmin(ctx) ? ['/get_register_chat_ids — активные чаты', '/ban ID — заблокировать чат', '/unban ID — снять блокировку'] : []),
     ].join('\n')));
 
     bot.command('get_chat_id', ctx => ctx.reply(`ID чата - ${ctx.chat.id}`));
-    bot.command('get_register_chat_ids', ctx => {
-        if (ctx.chat.type !== 'private' || !admins.has(String(ctx.from?.id))) {
-            return ctx.reply('Доступ запрещён.');
+    async function chatLine(id) {
+        let name;
+        try {
+            const chat = await bot.api.getChat(id);
+            name = chat.title || [chat.first_name, chat.last_name].filter(Boolean).join(' ')
+                || (chat.username && '@' + chat.username);
+        } catch {
+            // Даже если бот удалён из группы, её ID нужен для управления блокировкой.
         }
-        return ctx.reply('Активные чаты:\n' + ([...state.chats].join('\n') || 'Нет подписок'));
+        return `${id} — ${name?.replace(/\s+/g, ' ').trim() || 'Название недоступно'}`;
+    }
+
+    bot.command('get_register_chat_ids', async ctx => {
+        if (!isAdmin(ctx)) return ctx.reply('Доступ запрещён.');
+        const lines = [];
+        for (const [heading, ids, empty] of [
+            ['Активные чаты:', [...state.chats], 'Нет подписок'],
+            ['Заблокированные чаты:', [...state.banned], 'Нет блокировок'],
+        ]) {
+            lines.push(heading);
+            if (!ids.length) lines.push(empty);
+            for (let i = 0; i < ids.length; i += 5) {
+                lines.push(...await Promise.all(ids.slice(i, i + 5).map(chatLine)));
+            }
+        }
+        lines.push('/ban ID — заблокировать', '/unban ID — разблокировать');
+        let message = '';
+        for (const line of lines) {
+            if (message.length + line.length + 1 > 4096) {
+                await ctx.reply(message);
+                message = '';
+            }
+            message += (message ? '\n' : '') + line;
+        }
+        return ctx.reply(message);
     });
+
+    for (const command of ['ban', 'unban']) {
+        bot.command(command, ctx => {
+            if (!isAdmin(ctx)) return ctx.reply('Доступ запрещён.');
+            const arg = ctx.match.trim();
+            const id = Number(arg);
+            if (!/^-?[1-9]\d*$/.test(arg) || !Number.isSafeInteger(id)) {
+                return ctx.reply(`Пример: /${command} -1001234567890`);
+            }
+            const ban = command === 'ban';
+            if (ban && admins.has(arg)) return ctx.reply('Нельзя заблокировать личный чат администратора.');
+            if (state.banned.has(id) === ban) {
+                return ctx.reply(ban ? 'Чат уже заблокирован.' : 'Чат не заблокирован.');
+            }
+            if (ban && !state.chats.has(id)) return ctx.reply('Чат не найден среди активных подписок.');
+            state.setBanned(id, ban);
+            pending.delete(id);
+            return ctx.reply(ban ? `Чат ${id} заблокирован.` : `Чат ${id} разблокирован. Для возобновления нужен /start в этом чате.`);
+        });
+    }
 
     bot.on('message:text', async ctx => {
         const id = ctx.chat.id;

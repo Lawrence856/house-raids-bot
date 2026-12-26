@@ -81,7 +81,7 @@ test('пустые строки, неверные даты, русские за�
 test('доступ к ID только в личке администратора, список домов не подписывает', async t => {
     const { state, reminders, calls } = fixture(t);
     const handlers = {};
-    registerCommands({ on() {}, command(name, fn) { handlers[name] = fn; } }, reminders, state, '7, 42');
+    registerCommands({ use() {}, on() {}, command(name, fn) { handlers[name] = fn; } }, reminders, state, '7, 42');
     const ctx = { chat: { id: 123, type: 'private' }, from: { id: 4 }, reply: text => text };
     await reminders.check(now);
     assert.deepEqual(calls, []);
@@ -89,11 +89,11 @@ test('доступ к ID только в личке администратора
     await handlers.houses_list(ctx);
     assert.equal(state.chats.size, 0);
     handlers.start(ctx);
-    assert.equal(handlers.get_register_chat_ids(ctx), 'Доступ запрещён.');
+    assert.equal(await handlers.get_register_chat_ids(ctx), 'Доступ запрещён.');
     ctx.from.id = 42;
-    assert.match(handlers.get_register_chat_ids(ctx), /123/);
+    assert.match(await handlers.get_register_chat_ids(ctx), /123/);
     ctx.chat.type = 'group';
-    assert.equal(handlers.get_register_chat_ids(ctx), 'Доступ запрещён.');
+    assert.equal(await handlers.get_register_chat_ids(ctx), 'Доступ запрещён.');
     handlers.stop(ctx);
     assert.equal(state.chats.size, 0);
 });
@@ -102,7 +102,7 @@ test('диалог подключения, повторная попытка, з
     const { state, reminders, sheets, data } = fixture(t);
     const handlers = {};
     const register = (name, fn) => { handlers[name] = fn; };
-    registerCommands({ command: register, on: register }, reminders, state, '', 'bot@example.org');
+    registerCommands({ use() {}, command: register, on: register }, reminders, state, '', 'bot@example.org');
     const ctx = { chat: { id: -10 }, from: { id: 8 }, reply: text => text };
     let mid = 0;
     ctx.reply = () => ({ message_id: ++mid });
@@ -230,7 +230,69 @@ test('дата остаётся в списке, но отсутствует в 
         assert.match(text, /- Локация: Центр/);
     }
     const handlers = {};
-    registerCommands({ on() {}, command(name, fn) { handlers[name] = fn; } }, reminders, state);
+    registerCommands({ use() {}, on() {}, command(name, fn) { handlers[name] = fn; } }, reminders, state);
     const list = await handlers.houses_list({ chat: { id: 1 }, reply: text => text });
     assert.match(list, /Дата: 26-12 12:20/);
+});
+
+test('бан доступен только в личке администратора и сохраняется после перезапуска', async t => {
+    const { state, reminders, calls } = fixture(t);
+    const handlers = {};
+    registerCommands({
+        use(fn) { handlers.guard = fn; }, on() {},
+        command(name, fn) { handlers[name] = fn; },
+    }, reminders, state, '42');
+    const id = -1001234567890;
+    const ctx = { chat: { id: 42, type: 'private' }, from: { id: 42 }, match: String(id), reply: text => text };
+    state.subscribe(id, true, { spreadsheetId: 'A', title: 'Дом' });
+    assert.match(handlers.ban({ ...ctx, from: { id: 1 } }), /запрещён/);
+    assert.match(handlers.ban({ ...ctx, chat: { type: 'group' } }), /запрещён/);
+    assert.match(handlers.ban({ ...ctx, match: '42' }), /Нельзя/);
+    assert.match(handlers.ban({ ...ctx, match: '123' }), /не найден/);
+    assert.match(handlers.ban({ ...ctx, match: '' }), /Пример/);
+    handlers.ban(ctx);
+    const restored = new ReminderState(state.file);
+    assert.ok(restored.banned.has(id));
+    assert.equal(restored.subscribe(id, true), false);
+    assert.ok(!restored.chats.has(id));
+    handlers.guard({ chat: { id } }, () => assert.fail('команда пропущена'));
+    await reminders.check(now);
+    assert.deepEqual(calls, []);
+    assert.match(await handlers.get_register_chat_ids(ctx), /Заблокированные чаты:\n-1001234567890/);
+    handlers.unban(ctx);
+    assert.equal(new ReminderState(state.file).banned.size, 0);
+    assert.equal(state.chats.size, 0);
+    assert.equal(handlers.guard({ chat: { id } }, () => state.subscribe(id, true)), true);
+});
+
+test('названия групп, имена пользователей и недоступные чаты', async t => {
+    const { state, reminders } = fixture(t);
+    const handlers = {};
+    const api = { async getChat(id) {
+        if (id === -1) return { title: 'Группа домов' };
+        if (id === 2) return { first_name: 'Иван', last_name: 'Иванов' };
+        throw new Error('Forbidden');
+    } };
+    registerCommands({ api, use() {}, on() {}, command(name, fn) { handlers[name] = fn; } }, reminders, state, '42');
+    for (const id of [-1, 2, -3]) state.subscribe(id, true, { spreadsheetId: 'A', title: 'Дом' });
+    state.setBanned(-1, true);
+    const text = await handlers.get_register_chat_ids({ chat: { type: 'private' }, from: { id: 42 }, reply: value => value });
+    assert.match(text, /Активные чаты:\n2 — Иван Иванов\n-3 — Название недоступно/);
+    assert.match(text, /Заблокированные чаты:\n-1 — Группа домов/);
+});
+
+test('общее меню из 7 команд, личное из 10 и снятие прав', async t => {
+    const { syncMenu } = await import('./services/menu.js');
+    const { state } = fixture(t);
+    const menus = new Map();
+    const api = {
+        setMyCommands(commands, { scope }) { menus.set(scope.chat_id ?? scope.type, commands.map(c => c.command)); },
+        deleteMyCommands({ scope }) { menus.delete(scope.chat_id); },
+    };
+    await syncMenu(api, state, '42, -100');
+    assert.deepEqual(menus.get('default'), ['start', 'stop', 'houses_list', 'set_sheet', 'set_tab', 'get_chat_id', 'help']);
+    assert.deepEqual(menus.get(42), [...menus.get('default'), 'get_register_chat_ids', 'ban', 'unban']);
+    assert.equal(menus.size, 2);
+    await syncMenu(api, new ReminderState(state.file), '');
+    assert.equal(menus.has(42), false);
 });
