@@ -133,7 +133,8 @@ export class HousesReminders {
                 for (const id of recipients()) {
                     if (!subscribed(id) || delivered(id)) continue;
                     try {
-                        await this.sender.send(id, message(house, minutes, icon), house.screenshot);
+                        const { threadId } = this.state.sheets.get(id);
+                        await this.sender.send(id, message(house, minutes, icon), house.screenshot, threadId);
                         this.state.sent.set(key(id), house.when.getTime());
                         this.state.save();
                     } catch (error) {

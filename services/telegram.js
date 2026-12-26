@@ -3,8 +3,9 @@ export class TelegramSender {
         this.api = api;
     }
 
-    async send(chatId, message, imageUrl) {
-        if (!imageUrl) return this.api.sendMessage(chatId, message);
+    async send(chatId, message, imageUrl, threadId) {
+        const options = threadId ? { message_thread_id: threadId } : {};
+        if (!imageUrl) return this.api.sendMessage(chatId, message, options);
 
         try {
             const url = new URL(imageUrl);
@@ -18,9 +19,9 @@ export class TelegramSender {
             }
 
             // Ссылки из пользовательских таблиц загружает Telegram, а не сервер бота.
-            await this.api.sendPhoto(chatId, photo, { caption: message });
+            await this.api.sendPhoto(chatId, photo, { ...options, caption: message });
         } catch {
-            return this.api.sendMessage(chatId, message + '\nНе удалось загрузить скриншот: ' + imageUrl);
+            return this.api.sendMessage(chatId, message + '\nНе удалось загрузить скриншот: ' + imageUrl, options);
         }
     }
 

@@ -19,9 +19,13 @@ export function registerCommands(bot, reminders, state, adminIds = '', email) {
     });
     const forceReply = { reply_markup: { force_reply: true } };
 
+    function topic(ctx) {
+        return ctx.message?.is_topic_message ? ctx.message.message_thread_id : undefined;
+    }
+
     function prompt(ctx, action) {
         if (!ctx.from) return;
-        pending.set(ctx.chat.id, { user: ctx.from.id, action });
+        pending.set(ctx.chat.id, { user: ctx.from.id, action, threadId: topic(ctx) });
         return ctx.reply([
             'Отправьте в ответ ссылку на Google Таблицу.',
             'Например, https://docs.google.com/spreadsheets/d/ID/edit',
@@ -41,8 +45,8 @@ export function registerCommands(bot, reminders, state, adminIds = '', email) {
         return { inline_keyboard: rows };
     }
 
-    async function chooseTab(ctx, spreadsheetId, action) {
-        const request = { user: ctx.from.id, action, spreadsheetId };
+    async function chooseTab(ctx, spreadsheetId, action, threadId = topic(ctx)) {
+        const request = { user: ctx.from.id, action, spreadsheetId, threadId };
         pending.set(ctx.chat.id, request);
         try {
             request.tabs = await reminders.listTabs(spreadsheetId);
@@ -65,6 +69,11 @@ export function registerCommands(bot, reminders, state, adminIds = '', email) {
         const sheet = state.sheets.get(ctx.chat.id);
         if (!sheet.title) return chooseTab(ctx, sheet.spreadsheetId, 'start');
         pending.delete(ctx.chat.id);
+        const threadId = topic(ctx);
+        if (sheet.threadId !== threadId) {
+            state.subscribe(ctx.chat.id, true, { ...sheet, threadId });
+            return ctx.reply(threadId ? 'Уведомления включены в этой теме.' : 'Уведомления включены в общем чате.');
+        }
         const added = state.subscribe(ctx.chat.id, true);
         return ctx.reply(added ? 'Бот запущен!' : 'Бот уже запущен!');
     });
@@ -168,7 +177,8 @@ export function registerCommands(bot, reminders, state, adminIds = '', email) {
         if (!request || request.user !== ctx.from?.id || ctx.message.text.startsWith('/')) return;
         const sheet = parseSheetLink(ctx.message.text);
         if (!sheet) return ctx.reply('Нужна ссылка вида https://docs.google.com/spreadsheets/d/ID/edit. Попробуйте ещё раз.', forceReply);
-        return chooseTab(ctx, sheet, request.action);
+        if (topic(ctx) !== request.threadId) return;
+        return chooseTab(ctx, sheet, request.action, request.threadId);
     });
 
     bot.on('callback_query:data', async ctx => {
@@ -198,6 +208,8 @@ export function registerCommands(bot, reminders, state, adminIds = '', email) {
         }
         if (pending.get(id) !== request) return;
         const enabled = request.action === 'start' || state.chats.has(id);
+        const threadId = request.action === 'start' ? request.threadId : state.sheets.get(id)?.threadId;
+        if (threadId) sheet.threadId = threadId;
         state.subscribe(id, enabled, sheet);
         pending.delete(id);
         await ctx.editMessageText(`Выбрана вкладка «${title}». ${enabled ? 'Уведомления включены!' : 'Для уведомлений нажмите /start.'}`);

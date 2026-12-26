@@ -296,3 +296,49 @@ test('общее меню из 7 команд, личное из 10 и снят�
     await syncMenu(api, new ReminderState(state.file), '');
     assert.equal(menus.has(42), false);
 });
+
+test('тема /start сохраняется после настройки и перезапуска, повторный /start меняет её', async t => {
+    const { state, sheets, reminders } = fixture(t);
+    const handlers = {};
+    const register = (name, fn) => { handlers[name] = fn; };
+    const bot = { use() {}, command: register, on: register };
+    registerCommands(bot, reminders, state);
+    sheets.listTabs = async () => ['Дом'];
+    const ctx = {
+        chat: { id: -10 }, from: { id: 8 },
+        message: { is_topic_message: true, message_thread_id: 33 },
+        reply: () => ({ message_id: 91 }),
+    };
+    await handlers.start(ctx);
+    ctx.message.text = 'https://docs.google.com/spreadsheets/d/abc/edit';
+    await handlers['message:text'](ctx);
+    await handlers['callback_query:data']({
+        chat: ctx.chat, from: ctx.from, callbackQuery: { data: 'tab:0', message: { message_id: 91 } },
+        answerCallbackQuery() {}, editMessageText() {},
+    });
+    const restored = new ReminderState(state.file);
+    const topics = [];
+    const next = new HousesReminders(sheets, { async send(id, text, photo, thread) { topics.push(thread); } }, restored);
+    registerCommands(bot, next, restored);
+    await next.check(now);
+    ctx.message.message_thread_id = 44;
+    await handlers.start(ctx);
+    await next.check(now + 900000);
+    assert.deepEqual(topics, [33, 44]);
+    ctx.message.is_topic_message = false;
+    await handlers.start(ctx);
+    assert.equal(new ReminderState(state.file).sheets.get(-10).threadId, undefined);
+});
+
+test('текст, фото и сообщение при ошибке фото уходят в указанную тему', async () => {
+    const { TelegramSender } = await import('./services/telegram.js');
+    const topics = [];
+    const sender = new TelegramSender({
+        async sendMessage(id, text, options) { topics.push(options.message_thread_id); },
+        async sendPhoto(id, url, options) { topics.push(options.message_thread_id); throw new Error('photo'); },
+    });
+    await sender.send(-10, 'текст', '', 33);
+    await sender.send(-10, 'фото', 'https://example.org/photo.jpg', 33);
+    await sender.send(5, 'личка');
+    assert.deepEqual(topics, [33, 33, 33, undefined]);
+});
