@@ -1,93 +1,31 @@
-import dotenv from 'dotenv';
-import dayjs from "dayjs";
-import { Bot } from "grammy";
-import {HousesReminders} from "./services/houses-reminders.js";
+import 'dotenv/config';
+import { Bot } from 'grammy';
+import { sheetsApi } from './api/google/sheetsApi/index.js';
+import { serviceAccountEmail } from './api/google/clients.js';
+import { HousesReminders } from './services/houses-reminders.js';
+import { TelegramSender } from './services/telegram.js';
+import { ReminderState } from './services/state.js';
+import { registerCommands } from './services/commands.js';
+import { CHECK_REMINDERS_INTERVAL } from './constants/index.js';
 
-import 'dayjs/locale/ru.js';
-
-dayjs.locale('ru')
-dotenv.config();
+const timeZone = process.env.BOT_TIMEZONE || 'Europe/Moscow';
+new Intl.DateTimeFormat('ru', { timeZone }); // Проверяем до запуска таймера.
+process.env.TZ = timeZone;
 
 const bot = new Bot(process.env.TELEGRAM_TOKEN);
+const state = new ReminderState();
+const reminders = new HousesReminders(sheetsApi, new TelegramSender(bot.api), state);
+registerCommands(bot, reminders, state, process.env.ADMIN_IDS, serviceAccountEmail);
+bot.catch(({ error }) => console.error('Ошибка команды', error.message));
 
-const chatsReminders = new Map()
+function tick() {
+    reminders.check().catch(error => console.error('Ошибка проверки', error.message));
+}
 
-bot.command('start', async (ctx) => {
-    const chatId = ctx.chat.id;
-
-    if (!chatsReminders.has(chatId)) {
-        chatsReminders.set(chatId, new HousesReminders({ chatId, bot }));
-    }
-
-    const reminders = chatsReminders.get(chatId)
-    reminders.startCheckReminders()
+bot.start({
+    onStart() {
+        console.log('Бот подключён к Telegram. Запускаю опрос обновлений.');
+        tick();
+        setInterval(tick, CHECK_REMINDERS_INTERVAL).unref();
+    },
 });
-
-bot.command('stop', async (ctx) => {
-    const chatId = ctx.chat.id;
-
-    if (chatsReminders.has(chatId)) {
-        const reminders = chatsReminders.get(chatId)
-
-        reminders.stopCheckReminders()
-        chatsReminders.delete(chatId)
-    }
-});
-
-bot.command('houses_list', async (ctx) => {
-    const chatId = ctx.chat.id;
-
-    if (!chatsReminders.has(chatId)) {
-        chatsReminders.set(chatId, new HousesReminders({ chatId, bot }));
-    }
-
-    const reminders = chatsReminders.get(chatId)
-
-    const housesList = await reminders.getHouses()
-
-    let message = 'Список слетов:\n\n'
-
-    housesList.forEach((house, index) => {
-        const { date: isoDate, location, format } = house
-
-        const date = dayjs(isoDate)
-        message += `${index + 1}) `
-        message += `Дата: ${date.format('DD-MM HH:mm')}, `
-        message += `Локация: ${location}, `
-        message += `Формат: ${format}x${format}\n`
-    })
-
-    bot.api.sendMessage(chatId, message)
-})
-
-bot.command('help', async (ctx) => {
-    const chatId = ctx.chat.id;
-
-    const commands = [
-        { name: 'Включить бота', value: '/start' },
-        { name: 'Выключить бота', value: '/stop' },
-        { name: 'Получить краткую информацию по слетам', value: '/houses_list' },
-    ]
-
-    bot.api.sendMessage(chatId, `Команды бота.\n\n${commands.map(item => `${item.name}: ${item.value}`).join('\n')}`)
-});
-
-bot.command('get_chat_id', async (ctx) => {
-    const chatId = ctx.chat.id;
-
-    bot.api.sendMessage(chatId, `ID чата - ${chatId}`)
-})
-
-bot.command('get_register_chat_ids', async (ctx) => {
-    const chatId = ctx.chat.id;
-    let message = 'Список id чатов в которых работает бот:\n\n'
-
-    for (const key of chatsReminders.keys()) {
-        message += `${key}\n`
-    }
-
-    bot.api.sendMessage(chatId, message)
-})
-
-
-bot.start()

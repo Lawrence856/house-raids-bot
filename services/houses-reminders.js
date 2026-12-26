@@ -1,244 +1,155 @@
-import dayjs from "dayjs";
 import {
-    FIVE_MINUTES_REMAINING,
-    TWENTY_MINUTES_REMAINING,
-    SHEET_HEAD_DATE_KEY,
-    SHEET_HEAD_HOUSE_FORMAT_KEY,
-    SHEET_HEAD_LOCATION_KEY,
-    SHEET_HEAD_NOTE_KEY,
-    SHEET_HEAD_TIME_KEY,
-    CHECK_REMINDERS_INTERVAL,
-    SHEET_HEAD_SCREEN_LINK_KEY,
-    SHEET_HEAD_TWENTY_KEY,
-    SHEET_HEAD_FIVE_KEY, RAIDS_SHEET_NAME
-} from "../constants/index.js";
-import {sheetsApi} from "../api/google/sheetsApi/index.js";
-import { InputFile } from "grammy";
+    FIVE_MINUTES_REMAINING, TWENTY_MINUTES_REMAINING,
+    SHEET_HEAD_DATE_KEY, SHEET_HEAD_TIME_KEY, SHEET_HEAD_LOCATION_KEY,
+    SHEET_HEAD_HOUSE_FORMAT_KEY, SHEET_HEAD_SCREEN_LINK_KEY, SHEET_HEAD_NOTE_KEY,
+    SHEET_HEAD_TWENTY_KEY, SHEET_HEAD_FIVE_KEY,
+} from '../constants/index.js';
+
+const sheetKey = sheet => JSON.stringify([sheet.spreadsheetId, sheet.title]);
+
+const alerts = [
+    [TWENTY_MINUTES_REMAINING, SHEET_HEAD_TWENTY_KEY, '🏠'],
+    [FIVE_MINUTES_REMAINING, SHEET_HEAD_FIVE_KEY, '🔥'],
+];
+
+// В Google Sheets целая часть — дни с 30.12.1899, дробная — время суток.
+// UTC нужен только для календарного пересчёта без сдвига часового пояса.
+function dateParts(value) {
+    if (typeof value === 'number' && value > 0) {
+        const day = new Date(Date.UTC(1899, 11, 30) + Math.floor(value) * 86400000);
+        return [day.getUTCDate(), day.getUTCMonth() + 1, day.getUTCFullYear()];
+    }
+    const text = String(value ?? '').trim();
+    return /^\d{1,2}\.\d{1,2}\.\d{4}$/.test(text) ? text.split('.').map(Number) : null;
+}
+
+function timeParts(value) {
+    if (typeof value === 'number' && value >= 0 && value < 1) {
+        const seconds = Math.round(value * 86400);
+        return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+    }
+    const text = String(value ?? '').trim();
+    return /^\d{1,2}:\d{2}(:\d{2})?$/.test(text) ? text.split(':').map(Number) : null;
+}
+
+function parseRow(headers, row, index) {
+    const raw = (name, legacy) => {
+        const col = headers.indexOf(name);
+        const position = col < 0 && legacy ? headers.indexOf(legacy) : col;
+        return row[position];
+    };
+    const field = (name, legacy) => String(raw(name, legacy) ?? '').trim();
+    const date = dateParts(raw(SHEET_HEAD_DATE_KEY, 'Дата'));
+    const time = timeParts(raw(SHEET_HEAD_TIME_KEY, 'Время'));
+    if (!date || !time) return null;
+
+    const [day, month, year] = date;
+    const [hour, minute, seconds = 0] = time;
+    const when = new Date(year, month - 1, day, hour, minute);
+    if (when.getFullYear() !== year || when.getMonth() !== month - 1 || when.getDate() !== day ||
+        when.getHours() !== hour || when.getMinutes() !== minute || seconds > 59) return null;
+
+    const pad = n => String(n).padStart(2, '0');
+    return {
+        when, date: `${pad(day)}.${pad(month)}.${year}`, time: `${pad(hour)}:${pad(minute)}`,
+        location: field(SHEET_HEAD_LOCATION_KEY, 'Лока'), format: field(SHEET_HEAD_HOUSE_FORMAT_KEY, 'Формат'),
+        screenshot: field(SHEET_HEAD_SCREEN_LINK_KEY, 'Ссылка на скрин'), note: field(SHEET_HEAD_NOTE_KEY, 'Примечание'),
+        rowIndex: index + 2, field,
+    };
+}
+
+function message(house, minutes, icon) {
+    const { time, location, format, note } = house;
+    return [
+        `${icon}Через ${minutes} минут слет на дом!\n`,
+        `- Локация: ${location}`,
+        `- Время: ${time}`,
+        `- Формат: ${format}x${format}`,
+        ...(note ? [`- Примечание: ${note}`] : []),
+    ].join('\n');
+}
 
 export class HousesReminders {
-    constructor({ bot, chatId }) {
-        this._bot = bot;
-        this._chatId = chatId;
-        this._checkRemindersIntervalId = null
-        this._sheetsNames = sheetsApi.getSheetNames()
+    constructor(sheets, sender, state) {
+        this.sheets = sheets;
+        this.sender = sender;
+        this.state = state;
+        this.reading = new Map();
+        this.running = new Map();
     }
 
-    async _sendMessage(message, imageUrl) {
-        if (!imageUrl) {
-            return  this._bot.api.sendMessage(this._chatId, message)
+    listTabs(spreadsheetId) {
+        return this.sheets.listTabs(spreadsheetId);
+    }
+
+    read(sheet) {
+        const key = sheetKey(sheet);
+        if (!this.reading.has(key)) {
+            this.reading.set(key, this.sheets.getSheetData(sheet)
+                .finally(() => this.reading.delete(key)));
         }
+        return this.reading.get(key);
+    }
 
-        let driveUrl = imageUrl;
+    async getHouses(sheet) {
+        const { headers, rows } = await this.read(sheet);
+        if (!(headers.includes(SHEET_HEAD_DATE_KEY) || headers.includes('Дата')) ||
+            !(headers.includes(SHEET_HEAD_TIME_KEY) || headers.includes('Время'))) {
+            throw new Error('Нет столбцов даты и времени');
+        }
+        return rows.map((row, i) => parseRow(headers, row, i)).filter(Boolean);
+    }
 
-        try {
-            // Определяем тип ссылки
-            if (this._isYandexDriveUrl(imageUrl)) {
-                driveUrl = await this._getYandexDownloadUrl(imageUrl);
-            } else {
-                driveUrl = this._convertToGoogleDriveLink(imageUrl);
+    async check(now = Date.now()) {
+        this.state.prune(now);
+        const sheets = new Map();
+        for (const id of this.state.chats) {
+            const sheet = this.state.sheets.get(id);
+            sheets.set(sheetKey(sheet), sheet);
+        }
+        await Promise.all([...sheets].map(([key, sheet]) => {
+            if (!this.running.has(key)) {
+                this.running.set(key, this.run(sheet, now)
+                    .catch(error => console.error('Ошибка чтения таблицы', error.message))
+                    .finally(() => this.running.delete(key)));
             }
-
-            // Скачиваем изображение
-            const response = await fetch(driveUrl);
-
-            // Проверяем, что ответ успешный
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            // Получаем буфер
-            const buffer = await response.arrayBuffer();
-
-            // Определяем тип файла (по заголовкам или расширению)
-            const contentType = response.headers.get('content-type');
-            let extension = 'jpg';
-
-            if (contentType?.includes('png')) extension = 'png';
-            if (contentType?.includes('gif')) extension = 'gif';
-            if (contentType?.includes('webp')) extension = 'webp';
-
-            const image = new InputFile(new Uint8Array(buffer), `screenshot.${extension}`);
-
-            await this._bot.api.sendPhoto(this._chatId, image, {
-                caption:  message
-            });
-        } catch (error) {
-            message += `\n- Ошибка: Не удалось загрузить скриншот слета`
-            message += `\n- Ссылка на скриншот: ${driveUrl}`
-
-            this._bot.api.sendMessage(this._chatId, message)
-        }
+            return this.running.get(key);
+        }));
     }
 
-    _isYandexDriveUrl(url) {
-        return url.includes('disk.yandex.ru') || url.includes('yadi.sk');
-    }
-
-    async _getYandexDownloadUrl(publicUrl) {
-        const encodedUrl = encodeURIComponent(publicUrl);
-
-        const apiUrl = `https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=${encodedUrl}`;
-
-        const response = await fetch(apiUrl);
-
-        if (!response.ok) {
-            throw new Error(`Yandex API error: ${response.status}`);
-        }
-
-        const data = await response.json();
-
-        if (!data.href) {
-            throw new Error('Yandex API did not return download link');
-        }
-
-        return data.href; // временная ссылка
-    }
-
-    _convertToYandexDriveUrl(url) {
-        if (!url || typeof url !== 'string') return '';
-
-        const encodedUrl = encodeURIComponent(url);
-
-        return `https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=${encodedUrl}`;
-    }
-
-    _convertToGoogleDriveLink(url) {
-        if (!url && typeof url !== 'string') return ''
-
-        const regex = /\/d\/([^/]+)\//;
-        const match = url.match(regex);
-
-        if (match && match[1]) {
-            return `https://drive.google.com/uc?export=view&id=${match[1]}`;
-        }
-
-        return url;
-    }
-
-    _getColumnLetter(columnNumber) {
-        let temp, letter = '';
-        let num = columnNumber;
-
-        while (num > 0) {
-            temp = (num - 1) % 26;
-            letter = String.fromCharCode(temp + 65) + letter;
-            num = (num - temp - 1) / 26;
-        }
-        return letter;
-    }
-
-    async _updateCheckbox(rowIndex, columnLetter, value) {
-        try {
-            const range = `${RAIDS_SHEET_NAME}!${columnLetter}${rowIndex}`;
-            await sheetsApi.updateCell(range, value ? 'TRUE' : 'FALSE');
-        } catch (error) {
-            console.error('Ошибка при обновлении чекбокса:', error);
-        }
-    }
-
-    async _checkReminders() {
-        const { headers, rows } = await sheetsApi.getSheetData();
-
-        const twentyCheckboxIndex = headers.indexOf(SHEET_HEAD_TWENTY_KEY);
-        const fiveCheckboxIndex = headers.indexOf(SHEET_HEAD_FIVE_KEY);
-
-        const nowDate = dayjs();
-
-        rows.forEach((row) => {
-            const { data: rowData, rowIndex } = row
-
-            const date = rowData[headers.indexOf(SHEET_HEAD_DATE_KEY)]
-            const time = rowData[headers.indexOf(SHEET_HEAD_TIME_KEY)]
-            const location = rowData[headers.indexOf(SHEET_HEAD_LOCATION_KEY)]
-            const format = rowData[headers.indexOf(SHEET_HEAD_HOUSE_FORMAT_KEY)]
-            const screenshot = rowData[headers.indexOf(SHEET_HEAD_SCREEN_LINK_KEY)]
-            const note = rowData[headers.indexOf(SHEET_HEAD_NOTE_KEY)]
-            const twentyCheckbox = rowData[headers.indexOf(SHEET_HEAD_TWENTY_KEY)]
-            const fiveCheckbox = rowData[headers.indexOf(SHEET_HEAD_FIVE_KEY)]
-
-            if (!date && time) return
-
-            const [day, mouth, year] = date.split('.');
-
-            const dayjsDate = dayjs(`${year}-${mouth}-${day} ${time}`);
-
-            const dateMessage = `- ${SHEET_HEAD_DATE_KEY}: ${dayjsDate.format('DD MMMM')}`
-            const timeMessage = `- ${SHEET_HEAD_TIME_KEY}: ${time}`
-            const locationMessage = `- ${SHEET_HEAD_LOCATION_KEY}: ${location}`
-            const houseFormatMessage = `- ${SHEET_HEAD_HOUSE_FORMAT_KEY}: ${format}x${format}`
-            const noteMessage = `- ${SHEET_HEAD_NOTE_KEY}: ${note}`
-
-            const isTwentyMinutesRemaining = nowDate.add(TWENTY_MINUTES_REMAINING, 'minute').isSame(dayjsDate, 'minute')
-            const isFiveMinutesRemaining = nowDate.add(FIVE_MINUTES_REMAINING, 'minute').isSame(dayjsDate, 'minute')
-
-            const isTwentyMinutesRemainHasBeenSent = twentyCheckbox === 'TRUE'
-            const isFiveMinutesRemainHasBeenSent = fiveCheckbox === 'TRUE'
-
-            const withNoteMessage = note ? [noteMessage] : []
-            const message = [dateMessage, locationMessage, timeMessage, houseFormatMessage, ...withNoteMessage].join('\n')
-
-            // Уведомление за 20 минут
-            if (isTwentyMinutesRemaining && !isTwentyMinutesRemainHasBeenSent) {
-                this._sendMessage(`🏠Через 20 минут слет на дом!\n\n${message}`,screenshot);
-
-                if(~twentyCheckboxIndex) {
-                    const twentyCheckboxColumn = this._getColumnLetter(twentyCheckboxIndex + 1);
-                    this._updateCheckbox(rowIndex, twentyCheckboxColumn, true);
+    async run(sheet, now) {
+        const { headers, rows } = await this.read(sheet);
+        const subscribed = id => this.state.chats.has(id) && sheetKey(this.state.sheets.get(id)) === sheetKey(sheet);
+        const recipients = () => [...this.state.chats].filter(subscribed);
+        for (const [index, row] of rows.entries()) {
+            const house = parseRow(headers, row, index);
+            if (!house) continue;
+            const remaining = house.when.getTime() / 60000 - Math.floor(now / 60000);
+            for (const [minutes, column, icon] of alerts) {
+                if (remaining !== minutes) continue;
+                // Чекбокс отражает общий результат. Доставку учитываем отдельно по чатам.
+                const key = id => JSON.stringify([sheet.spreadsheetId, sheet.title, id, house.when, house.location, house.format, minutes]);
+                const delivered = id => this.state.sent.has(key(id));
+                for (const id of recipients()) {
+                    if (!subscribed(id) || delivered(id)) continue;
+                    try {
+                        await this.sender.send(id, message(house, minutes, icon), house.screenshot);
+                        this.state.sent.set(key(id), house.when.getTime());
+                        this.state.save();
+                    } catch (error) {
+                        console.error('Ошибка доставки или сохранения', id, error.message);
+                    }
+                }
+                const col = headers.indexOf(column);
+                const active = recipients();
+                if (col >= 0 && house.field(column).toUpperCase() !== 'TRUE' && active.length && active.every(delivered)) {
+                    try {
+                        await this.sheets.checkCell(sheet, String.fromCharCode(65 + col) + house.rowIndex);
+                    } catch (error) {
+                        console.error('Ошибка обновления чекбокса', error.message);
+                    }
                 }
             }
-
-            // Уведомление за 5 минут
-            if (isFiveMinutesRemaining && !isFiveMinutesRemainHasBeenSent) {
-                this._sendMessage( `🔥Через 5 минут слет на дом!\n\n${message}`, screenshot);
-
-                if(~fiveCheckboxIndex) {
-                    const fiveCheckboxColumn = this._getColumnLetter(fiveCheckboxIndex + 1);
-                    this._updateCheckbox(rowIndex, fiveCheckboxColumn, true);
-                }
-            }
-        })
-    }
-
-    async getHouses() {
-        const { headers, rows } = await sheetsApi.getSheetData();
-
-        return rows.reduce((acc, row) => {
-            const { data: rowData, rowIndex } = row
-
-            const date = rowData[headers.indexOf(SHEET_HEAD_DATE_KEY)]
-            const time = rowData[headers.indexOf(SHEET_HEAD_TIME_KEY)]
-            const location = rowData[headers.indexOf(SHEET_HEAD_LOCATION_KEY)]
-            const format = rowData[headers.indexOf(SHEET_HEAD_HOUSE_FORMAT_KEY)]
-
-            if (date && time) {
-                const [day, mouth, year] = date.split('.');
-
-                const dayjsDate = dayjs(`${year}-${mouth}-${day} ${time}`);
-
-                acc.push({
-                    date: dayjsDate.format(),
-                    location,
-                    format
-                })
-            }
-
-            return acc
-        }, [])
-    }
-
-    startCheckReminders() {
-        if(this._checkRemindersIntervalId) {
-            this._sendMessage('Бот уже запущен!')
-        } else {
-            this._checkReminders()
-            this._checkRemindersIntervalId = setInterval(() => this._checkReminders(), CHECK_REMINDERS_INTERVAL);
-            this._sendMessage('Бот запущен!')
         }
-
-    }
-
-    stopCheckReminders() {
-        clearInterval(this._checkRemindersIntervalId);
-        this._sendMessage('Бот приостановлен!')
     }
 }

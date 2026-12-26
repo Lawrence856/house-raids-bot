@@ -4,6 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "test": "node --test",
     "start": "pm2 start index.js --name \"house-raids-bot\" && pm2 startup && pm2 save",
     "stop": "pm2 stop house-raids-bot",
     "restart": "pm2 restart house-raids-bot",
@@ -14,7 +15,6 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "dayjs": "^1.11.16",
     "dotenv": "^17.2.1",
     "googleapis": "^159.0.0",
     "grammy": "^1.38.2"

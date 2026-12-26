@@ -2,6 +2,7 @@ import { google } from "googleapis";
 import fs from "fs";
 
 const CREDENTIALS = JSON.parse(fs.readFileSync("credentials.json")); // JSON сервисного аккаунта
+export const serviceAccountEmail = CREDENTIALS.client_email;
 
 // Авторизация Google API
 const auth = new google.auth.GoogleAuth({
