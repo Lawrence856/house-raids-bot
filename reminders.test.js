@@ -233,6 +233,23 @@ test('дата остаётся в списке, но отсутствует в 
     registerCommands({ use() {}, on() {}, command(name, fn) { handlers[name] = fn; } }, reminders, state);
     const list = await handlers.houses_list({ chat: { id: 1 }, reply: text => text });
     assert.match(list, /Дата: 26-12 12:20/);
+    assert.match(list, /Формат: 3x3$/);
+});
+
+test('готовый размер дома не дублируется в списке и уведомлениях', async t => {
+    const { state, reminders, sender, data } = fixture(t);
+    state.subscribe(1, true, { spreadsheetId: 'A', title: 'Дом' });
+    data.rows[0][3] = '16x16';
+    const handlers = {};
+    registerCommands({ use() {}, on() {}, command(name, fn) { handlers[name] = fn; } }, reminders, state);
+    const list = await handlers.houses_list({ chat: { id: 1 }, reply: text => text });
+    assert.match(list, /Формат: 16x16$/);
+    const messages = [];
+    sender.send = async (_, text) => messages.push(text);
+    await reminders.check(now);
+    await reminders.check(now + 900000);
+    assert.equal(messages.length, 2);
+    for (const text of messages) assert.match(text, /Формат: 16x16$/m);
 });
 
 test('бан доступен только в личке администратора и сохраняется после перезапуска', async t => {

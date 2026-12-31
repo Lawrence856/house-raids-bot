@@ -1,3 +1,4 @@
+import { displayHouseFormat } from './house-format.js';
 import {
     FIVE_MINUTES_REMAINING, TWENTY_MINUTES_REMAINING,
     SHEET_HEAD_DATE_KEY, SHEET_HEAD_TIME_KEY, SHEET_HEAD_LOCATION_KEY,
@@ -64,7 +65,7 @@ function message(house, minutes, icon) {
         `${icon}Через ${minutes} минут слет на дом!\n`,
         `- Локация: ${location}`,
         `- Время: ${time}`,
-        `- Формат: ${format}x${format}`,
+        `- Формат: ${displayHouseFormat(format)}`,
         ...(note ? [`- Примечание: ${note}`] : []),
     ].join('\n');
 }

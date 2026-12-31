@@ -1,3 +1,5 @@
+import { displayHouseFormat } from './house-format.js';
+
 function parseSheetLink(text) {
     try {
         const url = new URL(text.trim());
@@ -86,7 +88,7 @@ export function registerCommands(bot, reminders, state, adminIds = '', email) {
 
     function showHouses(ctx, houses) {
         const lines = houses.map(({ date, time, location, format }, index) =>
-            `${index + 1}) Дата: ${date.slice(0, 5).replace('.', '-')} ${time}, Локация: ${location}, Формат: ${format}x${format}`);
+            `${index + 1}) Дата: ${date.slice(0, 5).replace('.', '-')} ${time}, Локация: ${location}, Формат: ${displayHouseFormat(format)}`);
         return ctx.reply('Список слетов:\n\n' + (lines.join('\n') || 'Список пуст'));
     }
 
